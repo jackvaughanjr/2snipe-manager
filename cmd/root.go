@@ -44,7 +44,11 @@ into Snipe-IT — from a single place.`,
 
 // Execute runs the root command.
 func Execute() {
-	if err := rootCmd.Execute(); err != nil {
+	cmd, err := rootCmd.ExecuteC()
+	if err != nil {
+		if jsonOutput {
+			_ = writeJSON(cmd, errorResult{Error: err.Error()})
+		}
 		os.Exit(1)
 	}
 }
@@ -119,7 +123,9 @@ func silentUsage(fn func(*cobra.Command, []string) error) func(*cobra.Command, [
 // return fmt.Errorf(...) so errors are visible when SilenceErrors is set.
 func fatal(format string, a ...any) error {
 	err := fmt.Errorf(format, a...)
-	fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	if !jsonOutput {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	}
 	return err
 }
 
@@ -127,9 +133,11 @@ func fatal(format string, a ...any) error {
 // looks like a credentials failure, and returns the error. Use in RunE wherever
 // a GCP client connection or API call is required.
 func fatalGCP(action string, err error) error {
-	fmt.Fprintf(os.Stderr, "Error: %s: %v\n", action, err)
-	if hint := gcpHint(err); hint != "" {
-		fmt.Fprintln(os.Stderr, hint)
+	if !jsonOutput {
+		fmt.Fprintf(os.Stderr, "Error: %s: %v\n", action, err)
+		if hint := gcpHint(err); hint != "" {
+			fmt.Fprintln(os.Stderr, hint)
+		}
 	}
 	return fmt.Errorf("%s: %w", action, err)
 }

@@ -26,7 +26,7 @@ func init() {
 	rootCmd.AddCommand(listCmd)
 }
 
-func runList(_ *cobra.Command, _ []string) error {
+func runList(cmd *cobra.Command, _ []string) error {
 	var sources []registry.Source
 	if err := viper.UnmarshalKey("registry.sources", &sources); err != nil {
 		return fatal("invalid registry.sources config: %v", err)
@@ -54,6 +54,19 @@ func runList(_ *cobra.Command, _ []string) error {
 	integrations, err := client.List(s.InstalledVersions())
 	if err != nil {
 		return fatal("listing integrations: %v", err)
+	}
+
+	if jsonOutput {
+		rows := make([]listResult, 0, len(integrations))
+		for _, intg := range integrations {
+			rows = append(rows, listResult{
+				Name: intg.RepoName, Version: intg.Manifest.Version,
+				Category: intg.Manifest.Category, Description: intg.Manifest.Description,
+				Installed: intg.Installed, InstalledVersion: intg.InstalledVersion,
+				UpdateAvailable: intg.UpdateAvail,
+			})
+		}
+		return writeJSON(cmd, rows)
 	}
 
 	if len(integrations) == 0 {
