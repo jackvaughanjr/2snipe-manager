@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,7 +34,7 @@ func init() {
 	upgradeCmd.Flags().BoolVar(&upgradeAll, "all", false, "upgrade all outdated integrations without prompting")
 }
 
-func runUpgrade(_ *cobra.Command, _ []string) error {
+func runUpgrade(cmd *cobra.Command, _ []string) error {
 	var sources []registry.Source
 	if err := viper.UnmarshalKey("registry.sources", &sources); err != nil {
 		return fatal("invalid registry.sources config: %v", err)
@@ -57,6 +58,9 @@ func runUpgrade(_ *cobra.Command, _ []string) error {
 	}
 
 	if len(s.Integrations) == 0 {
+		if jsonOutput {
+			return writeJSON(cmd, []upgradeResult{})
+		}
 		fmt.Println("No integrations installed. Run 'snipemgr list' to see available integrations.")
 		return nil
 	}
@@ -82,20 +86,37 @@ func runUpgrade(_ *cobra.Command, _ []string) error {
 		}
 	}
 
-	if len(outdated) == 0 {
-		fmt.Println("All installed integrations are up to date.")
-		return nil
-	}
+	var rows []upgradeResult
+	notes := cmd.OutOrStdout()
+	if jsonOutput {
+		notes = cmd.ErrOrStderr()
+		rows = make([]upgradeResult, len(outdated))
+		for i, intg := range outdated {
+			rows[i] = upgradeResult{
+				Name: intg.RepoName, BeforeVersion: intg.InstalledVersion,
+				TargetVersion: intg.Manifest.Version, AfterVersion: intg.InstalledVersion,
+				Result: "available",
+			}
+		}
+		if len(rows) == 0 || !upgradeAll {
+			return writeJSON(cmd, rows)
+		}
+	} else {
+		if len(outdated) == 0 {
+			fmt.Println("All installed integrations are up to date.")
+			return nil
+		}
 
-	fmt.Printf("%d update(s) available:\n\n", len(outdated))
-	for _, intg := range outdated {
-		fmt.Printf("  %-30s %s → %s\n", intg.RepoName, intg.InstalledVersion, intg.Manifest.Version)
-	}
-	fmt.Println()
+		fmt.Printf("%d update(s) available:\n\n", len(outdated))
+		for _, intg := range outdated {
+			fmt.Printf("  %-30s %s → %s\n", intg.RepoName, intg.InstalledVersion, intg.Manifest.Version)
+		}
+		fmt.Println()
 
-	if noInteractive && !upgradeAll {
-		fmt.Println("Run 'snipemgr upgrade --all' to apply all updates.")
-		return nil
+		if noInteractive && !upgradeAll {
+			fmt.Println("Run 'snipemgr upgrade --all' to apply all updates.")
+			return nil
+		}
 	}
 
 	binDir := viper.GetString("install.bin_dir")
@@ -117,7 +138,7 @@ func runUpgrade(_ *cobra.Command, _ []string) error {
 	}
 
 	upgraded := 0
-	for _, intg := range outdated {
+	for i, intg := range outdated {
 		if !upgradeAll && !noInteractive {
 			confirmed, err := promptYesNo(fmt.Sprintf("Upgrade %s from %s to %s?", intg.RepoName, intg.InstalledVersion, intg.Manifest.Version))
 			if err != nil {
@@ -129,10 +150,15 @@ func runUpgrade(_ *cobra.Command, _ []string) error {
 			}
 		}
 
-		fmt.Printf("Upgrading %s...\n", intg.RepoName)
+		progressf("Upgrading %s...\n", intg.RepoName)
 		newVersion, err := ins.UpgradeBinary(intg)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: upgrading %s: %v\n", intg.RepoName, err)
+			if jsonOutput {
+				rows[i].Result = "failed"
+				rows[i].Error = nullable(err.Error())
+			} else {
+				fmt.Fprintf(os.Stderr, "Error: upgrading %s: %v\n", intg.RepoName, err)
+			}
 			continue
 		}
 
@@ -144,13 +170,20 @@ func runUpgrade(_ *cobra.Command, _ []string) error {
 			fmt.Fprintf(os.Stderr, "Warning: could not update state for %s: %v\n", intg.RepoName, writeErr)
 		}
 
-		fmt.Printf("  ✓ %s upgraded to v%s\n", intg.RepoName, newVersion)
+		if jsonOutput {
+			rows[i].Result = "upgraded"
+			rows[i].AfterVersion = newVersion
+		}
+		progressf("  ✓ %s upgraded to v%s\n", intg.RepoName, newVersion)
 		upgraded++
 
 		// Check for new config fields in the upgraded manifest.
-		printSettingsNote(expandedConfigDir, intg)
+		printSettingsNote(notes, expandedConfigDir, intg)
 	}
 
+	if jsonOutput {
+		return writeJSON(cmd, rows)
+	}
 	if upgraded == 0 {
 		fmt.Println("No integrations were upgraded.")
 	} else {
@@ -177,16 +210,16 @@ func upgradeNeeded(installedVersion, manifestVersion string) (bool, string) {
 // printSettingsNote checks the integration's settings.yaml for config fields
 // from the new manifest that are not yet present. Prints a targeted note or
 // warning depending on whether new fields were found.
-func printSettingsNote(configDir string, intg registry.Integration) {
+func printSettingsNote(w io.Writer, configDir string, intg registry.Integration) {
 	newFields := checkNewSettings(configDir, intg.RepoName, intg.Manifest.ConfigSchema)
 	if len(newFields) > 0 {
-		fmt.Printf("  Warning: %s has new config fields not in your settings.yaml:\n", intg.RepoName)
+		fmt.Fprintf(w, "  Warning: %s has new config fields not in your settings.yaml:\n", intg.RepoName)
 		for _, f := range newFields {
-			fmt.Printf("    • %s (%s)\n", f.Label, f.Key)
+			fmt.Fprintf(w, "    • %s (%s)\n", f.Label, f.Key)
 		}
-		fmt.Printf("  Run 'snipemgr config %s' to configure these fields.\n", intg.RepoName)
+		fmt.Fprintf(w, "  Run 'snipemgr config %s' to configure these fields.\n", intg.RepoName)
 	} else {
-		fmt.Printf("  Run 'snipemgr config %s' to update settings if needed.\n", intg.RepoName)
+		fmt.Fprintf(w, "  Run 'snipemgr config %s' to update settings if needed.\n", intg.RepoName)
 	}
 }
 

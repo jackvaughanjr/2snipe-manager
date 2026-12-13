@@ -111,6 +111,26 @@ snipemgr completion [shell]       Generate shell completion scripts
 
 Global flags on all commands: `--config`, `-v/--verbose`, `-d/--debug`, `--log-file`, `--log-format`, `--no-interactive`
 
+### JSON output
+
+Add `--json` to any of the five commands below to write one newline-terminated JSON value to stdout. Warnings and logs stay on stderr unless you redirect logs with `--log-file`. The independent `--log-format` flag controls only logs. A command failure, including an invalid flag or missing argument, returns `{"error":"..."}` on stdout and a nonzero exit code.
+
+These keys and types are stable across patch releases. Fields are strings unless specified otherwise. Nullable fields are always present. Arrays with no matches are `[]`.
+
+| Command | Output |
+| --- | --- |
+| `list --json` | Array of integrations with `name` (repository name), `version`, `category`, `description`, `installed` (boolean), `installed_version` (empty string if absent), and `update_available` (boolean). |
+| `status --json` | Array sorted by `name`, with `name`, `version`, `enabled` (boolean), `schedule`, `last_run_at` (UTC RFC3339 or null), and `last_run_result` (raw result or null). Uses cached run data when live data is unavailable. |
+| `install <name> --json` | Object with `name`, `version`, `cloud_run_job` and `scheduler_job`. Absent jobs are null. Supply a name and configuration flags to skip the picker and wizard. Settings and credentials are excluded. |
+| `run <name> --json` | Object with `status` (`"started"`), `execution_id` (short ID), and `operation` (null). If execution metadata is pending, `execution_id` is null and `operation` contains the full operation name. The command returns without waiting for completion. |
+| `upgrade --json` | Array of outdated integrations with `name`, `before_version`, `target_version`, `after_version`, `result`, and `error` (null unless failed). |
+
+`upgrade --json` previews updates without prompting. Each row reports `available`. Add `--all` to apply updates. A successful row reports `upgraded` and the installed release version. Previews and `failed` rows keep `after_version` equal to `before_version`. A failed download leaves an error in that row and processing continues. Check each row even when the command exits successfully.
+
+```sh
+snipemgr status --json | jq -r '.[] | select(.enabled) | .name'
+```
+
 ### `init` flags
 
 ```

@@ -64,7 +64,11 @@ func addInstallFlags(cmd *cobra.Command) {
 		`Secrets storage backend: "gcp" (Secret Manager + Cloud Run) or "local" (settings.yaml only)`)
 }
 
-func runInstall(_ *cobra.Command, args []string) error {
+func runInstall(cmd *cobra.Command, args []string) error {
+	if jsonOutput && len(args) == 0 {
+		return fatal("integration name required — run 'snipemgr install <name>'")
+	}
+
 	// Load registry sources.
 	var sources []registry.Source
 	if err := viper.UnmarshalKey("registry.sources", &sources); err != nil {
@@ -181,7 +185,7 @@ func runInstall(_ *cobra.Command, args []string) error {
 				fmt.Fprintf(os.Stderr, "Warning: could not ensure category %q: %v\n",
 					target.Manifest.Category, err)
 			} else {
-				fmt.Printf("✓ Category '%s' ready (id=%d)\n", target.Manifest.Category, id)
+				progressf("✓ Category '%s' ready (id=%d)\n", target.Manifest.Category, id)
 			}
 		} else {
 			slog.Info("skipping category check — Snipe-IT credentials not configured")
@@ -198,7 +202,7 @@ func runInstall(_ *cobra.Command, args []string) error {
 		ConfigDir: "~/.snipemgr/config",
 		Token:     token,
 	}
-	fmt.Printf("Downloading %s v%s...\n", name, target.Manifest.Version)
+	progressf("Downloading %s v%s...\n", name, target.Manifest.Version)
 
 	// For GCP backend, mask secret values in settings.yaml.
 	settingsValues := values
@@ -233,12 +237,12 @@ func runInstall(_ *cobra.Command, args []string) error {
 			region = "us-central1"
 		}
 
-		fmt.Println("Writing secrets to GCP Secret Manager...")
+		progressf("Writing secrets to GCP Secret Manager...\n")
 		if err := writeSecretsToGCP(name, target.Manifest, values, project, credFile); err != nil {
 			return fatalGCP("writing secrets to GCP", err)
 		}
 
-		fmt.Println("Creating Cloud Run Job...")
+		progressf("Creating Cloud Run Job...\n")
 		image := scheduler.ImagePath(project, region, name)
 		spec := scheduler.JobSpec{
 			Name:           name,
@@ -287,6 +291,13 @@ func runInstall(_ *cobra.Command, args []string) error {
 	s.Integrations[name] = entry
 	if err := state.WriteState(statePath, s); err != nil {
 		return fatal("writing state: %v", err)
+	}
+
+	if jsonOutput {
+		return writeJSON(cmd, installResult{
+			Name: name, Version: entry.Version,
+			CloudRunJob: nullable(entry.CloudRunJob), SchedulerJob: nullable(entry.SchedulerJob),
+		})
 	}
 
 	fmt.Printf("✓ Installed %s v%s\n", name, target.Manifest.Version)
@@ -421,6 +432,9 @@ func buildFieldMap() (map[string]string, error) {
 	for _, kv := range installFlagFields {
 		k, v, found := strings.Cut(kv, "=")
 		if !found {
+			if jsonOutput {
+				return nil, fmt.Errorf("--field: expected key=value format")
+			}
 			return nil, fmt.Errorf("--field %q: expected key=value format", kv)
 		}
 		m[strings.TrimSpace(k)] = strings.TrimSpace(v)

@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -30,7 +32,7 @@ func init() {
 	rootCmd.AddCommand(statusCmd)
 }
 
-func runStatus(_ *cobra.Command, _ []string) error {
+func runStatus(cmd *cobra.Command, _ []string) error {
 	statePath := viper.GetString("state.path")
 	if statePath == "" {
 		statePath = "~/.snipemgr/state.json"
@@ -40,7 +42,7 @@ func runStatus(_ *cobra.Command, _ []string) error {
 		return fatal("reading state: %v", err)
 	}
 
-	if len(s.Integrations) == 0 {
+	if len(s.Integrations) == 0 && !jsonOutput {
 		fmt.Println("No integrations installed. Run 'snipemgr list' to see available integrations.")
 		return nil
 	}
@@ -62,6 +64,10 @@ func runStatus(_ *cobra.Command, _ []string) error {
 			sched = g
 			defer g.Close()
 		}
+	}
+
+	if jsonOutput {
+		return writeJSON(cmd, statusRows(s, sched, project, region))
 	}
 
 	// Optionally fetch registry to populate update availability indicators.
@@ -211,26 +217,46 @@ func printStatusPlain(s *state.State, sched scheduler.Scheduler, project, region
 	return w.Flush()
 }
 
-// lastRunDisplay returns the formatted last-run time and result strings for a
-// row. For GCP integrations, it tries to fetch live execution status.
-func lastRunDisplay(name string, intg state.InstalledIntegration, sched scheduler.Scheduler, project, region string) (string, string) {
-	result := intg.LastRunResult
-	lastRun := intg.LastRunAt
+func statusRows(s *state.State, sched scheduler.Scheduler, project, region string) []statusResult {
+	rows := make([]statusResult, 0, len(s.Integrations))
+	for _, name := range slices.Sorted(maps.Keys(s.Integrations)) {
+		intg := s.Integrations[name]
+		at, result, _ := lookupLastRun(name, intg, sched, project, region)
+		var timestamp *string
+		if t, err := time.Parse(time.RFC3339, at); err == nil {
+			timestamp = nullable(t.UTC().Format(time.RFC3339))
+		}
+		rows = append(rows, statusResult{
+			Name: name, Version: intg.Version, Enabled: intg.Enabled, Schedule: intg.Schedule,
+			LastRunAt: timestamp, LastRunResult: nullable(result),
+		})
+	}
+	return rows
+}
 
-	// Try to refresh from GCP executions API.
+// lookupLastRun keeps the cached trigger time until a live execution completes.
+func lookupLastRun(name string, intg state.InstalledIntegration, sched scheduler.Scheduler, project, region string) (at, result string, live bool) {
+	at, result = intg.LastRunAt, intg.LastRunResult
 	if sched != nil && intg.SecretsBackend == "gcp" && intg.CloudRunJob != "" {
 		ctx := context.Background()
 		exec, err := sched.GetLastExecution(ctx, name, project, region)
 		if err != nil {
 			slog.Debug("could not fetch last execution", "name", name, "error", err)
 		} else if exec != nil {
-			result = formatResult(exec.Status)
+			result, live = exec.Status, true
 			if !exec.CompletedAt.IsZero() {
-				lastRun = exec.CompletedAt.UTC().Format("2006-01-02 15:04 UTC")
+				at = exec.CompletedAt.UTC().Format(time.RFC3339)
 			}
 		}
 	}
+	return at, result, live
+}
 
+func lastRunDisplay(name string, intg state.InstalledIntegration, sched scheduler.Scheduler, project, region string) (string, string) {
+	lastRun, result, live := lookupLastRun(name, intg, sched, project, region)
+	if live {
+		result = formatResult(result)
+	}
 	if lastRun == "" {
 		lastRun = "never"
 	} else if t, err := time.Parse(time.RFC3339, lastRun); err == nil {

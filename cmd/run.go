@@ -27,7 +27,7 @@ func init() {
 	rootCmd.AddCommand(runCmd)
 }
 
-func runRun(_ *cobra.Command, args []string) error {
+func runRun(cmd *cobra.Command, args []string) error {
 	name := args[0]
 
 	statePath := viper.GetString("state.path")
@@ -63,7 +63,7 @@ func runRun(_ *cobra.Command, args []string) error {
 
 	// If this integration has never run successfully, proactively print
 	// the container image build+push instructions before triggering.
-	if intg.LastRunResult == "" {
+	if !jsonOutput && intg.LastRunResult == "" {
 		fmt.Fprintln(os.Stderr, imageInstructions(name, project, region))
 	}
 
@@ -74,29 +74,24 @@ func runRun(_ *cobra.Command, args []string) error {
 	}
 	defer sched.Close()
 
-	fmt.Printf("Triggering %s...\n", name)
+	progressf("Triggering %s...\n", name)
 	execName, err := sched.TriggerJob(ctx, name, project, region)
 	if err != nil {
 		if intg.LastRunResult == "" {
+			if jsonOutput {
+				return fmt.Errorf("job is not ready to run — push the container image first")
+			}
 			// Image instructions were already printed above. Give a targeted hint
 			// rather than a raw gRPC error — the job is likely in error state
 			// because the container image hasn't been pushed yet.
 			fmt.Fprintf(os.Stderr, "Error: job is not ready to run — push the container image first (see instructions above).\n")
 			return fmt.Errorf("job not ready")
 		}
-		if isImageError(err) {
+		if !jsonOutput && isImageError(err) {
 			fmt.Fprintln(os.Stderr, imageInstructions(name, project, region))
 		}
 		return fatal("triggering job: %v", err)
 	}
-
-	// Extract the short execution ID from the resource name.
-	parts := strings.Split(execName, "/")
-	shortID := parts[len(parts)-1]
-
-	fmt.Printf("✓ Execution started: %s\n", shortID)
-	fmt.Printf("  Check status:  snipemgr status\n")
-	fmt.Printf("  Full name:     %s\n", execName)
 
 	// Update state with the trigger time.
 	intg.LastRunAt = time.Now().UTC().Format(time.RFC3339)
@@ -105,7 +100,25 @@ func runRun(_ *cobra.Command, args []string) error {
 		return fatal("writing state: %v", err)
 	}
 
+	if jsonOutput {
+		return writeJSON(cmd, triggerResult(execName))
+	}
+	shortID := execName[strings.LastIndex(execName, "/")+1:]
+	fmt.Printf("✓ Execution started: %s\n", shortID)
+	fmt.Printf("  Check status:  snipemgr status\n")
+	fmt.Printf("  Full name:     %s\n", execName)
 	return nil
+}
+
+func triggerResult(resource string) runResult {
+	result := runResult{Status: "started"}
+	if _, id, ok := strings.Cut(resource, "/executions/"); ok {
+		result.ExecutionID = nullable(id)
+	} else {
+		// Cloud Run may only have an operation name when the trigger returns.
+		result.Operation = nullable(resource)
+	}
+	return result
 }
 
 // isImageError returns true when the error message suggests a container image
