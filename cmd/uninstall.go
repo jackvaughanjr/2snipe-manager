@@ -45,7 +45,7 @@ func runUninstall(_ *cobra.Command, args []string) error {
 	// Confirm in interactive mode.
 	if !noInteractive && isTerminal() {
 		msg := fmt.Sprintf("Uninstall %s? This removes the binary, config, and state entry.", name)
-		if intg.SecretsBackend == "gcp" {
+		if intg.SecretsBackend == "gcp" && !intg.TerraformManaged {
 			msg = fmt.Sprintf("Uninstall %s? This removes the binary, config, GCP Cloud Run Job, Cloud Scheduler trigger, and state entry.", name)
 		}
 		confirmed := false
@@ -59,7 +59,9 @@ func runUninstall(_ *cobra.Command, args []string) error {
 	}
 
 	// Delete GCP resources if this integration used the GCP backend.
-	if intg.SecretsBackend == "gcp" && intg.CloudRunJob != "" {
+	if intg.TerraformManaged {
+		fmt.Println("GCP resources managed by Terraform — run terraform destroy to remove them.")
+	} else if intg.SecretsBackend == "gcp" && intg.CloudRunJob != "" {
 		project := viper.GetString("gcp.project")
 		region := viper.GetString("gcp.region")
 		credFile := viper.GetString("gcp.credentials_file")

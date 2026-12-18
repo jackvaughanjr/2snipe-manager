@@ -302,9 +302,8 @@ func buildEnvVars(spec JobSpec) []*runpb.EnvVar {
 
 	for _, f := range spec.ConfigFields {
 		envVarName := ConfigFieldToEnvVar(f)
-		secretLogicalName := configFieldToSecretName(spec.Name, f, sharedSet)
-		secretResourceName := fmt.Sprintf("projects/%s/secrets/%s",
-			spec.Project, encodeSecretID(secretLogicalName))
+		secretLogicalName := ConfigFieldToSecretName(spec.Name, f, sharedSet)
+		secretResourceName := SecretResourceName(spec.Project, secretLogicalName)
 
 		envs = append(envs, &runpb.EnvVar{
 			Name: envVarName,
@@ -321,15 +320,14 @@ func buildEnvVars(spec JobSpec) []*runpb.EnvVar {
 	return envs
 }
 
+// RunJobURI returns the Cloud Run Jobs v2 execution endpoint.
+func RunJobURI(project, region, name string) string {
+	return "https://run.googleapis.com/v2/" + CloudRunJobName(project, region, name) + ":run"
+}
+
 // buildSchedulerJob constructs the Cloud Scheduler job spec.
 func buildSchedulerJob(spec JobSpec) *schedulerpb.Job {
-	// Cloud Run Jobs v2 run endpoint.
-	runURI := fmt.Sprintf(
-		"https://run.googleapis.com/v2/projects/%s/locations/%s/jobs/%s:run",
-		spec.Project, spec.Region, spec.Name,
-	)
-	jobName := fmt.Sprintf("projects/%s/locations/%s/jobs/%s-trigger",
-		spec.Project, spec.Region, spec.Name)
+	jobName := SchedulerJobName(spec.Project, spec.Region, spec.Name)
 	tz := spec.Timezone
 	if tz == "" {
 		tz = "UTC"
@@ -340,7 +338,7 @@ func buildSchedulerJob(spec JobSpec) *schedulerpb.Job {
 		TimeZone: tz,
 		Target: &schedulerpb.Job_HttpTarget{
 			HttpTarget: &schedulerpb.HttpTarget{
-				Uri:        runURI,
+				Uri:        RunJobURI(spec.Project, spec.Region, spec.Name),
 				HttpMethod: schedulerpb.HttpMethod_POST,
 				AuthorizationHeader: &schedulerpb.HttpTarget_OauthToken{
 					OauthToken: &schedulerpb.OAuthToken{
@@ -371,10 +369,10 @@ func ConfigFieldToEnvVar(f registry.ConfigField) string {
 	return strings.ToUpper(strings.ReplaceAll(f.Key, ".", "_"))
 }
 
-// configFieldToSecretName returns the logical Secret Manager name for a field.
+// ConfigFieldToSecretName returns the logical Secret Manager name for a field.
 // Shared-config fields use well-known paths (e.g. "snipe/snipe-url");
 // integration-specific fields use "{integration}/{last-segment-as-kebab}".
-func configFieldToSecretName(integrationName string, f registry.ConfigField, sharedPrefixes map[string]bool) string {
+func ConfigFieldToSecretName(integrationName string, f registry.ConfigField, sharedPrefixes map[string]bool) string {
 	prefix := keyPrefix(f.Key)
 	if sharedPrefixes[prefix] {
 		// Map well-known shared fields to their canonical secret names.
@@ -409,10 +407,15 @@ func keyLastSegment(key, prefix string) string {
 	return strings.ReplaceAll(seg, "_", "-")
 }
 
-// encodeSecretID converts a logical name (e.g. "snipe/snipe-url") to a valid
+// EncodeSecretID converts a logical name (e.g. "snipe/snipe-url") to a valid
 // GCP Secret Manager ID by replacing "/" with "--".
-func encodeSecretID(logicalName string) string {
+func EncodeSecretID(logicalName string) string {
 	return strings.ReplaceAll(logicalName, "/", "--")
+}
+
+// SecretResourceName returns the full Secret Manager resource name for a logical name.
+func SecretResourceName(project, logicalName string) string {
+	return fmt.Sprintf("projects/%s/secrets/%s", project, EncodeSecretID(logicalName))
 }
 
 // executionFromProto converts a runpb.Execution to our summary Execution type.

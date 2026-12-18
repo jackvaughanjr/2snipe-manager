@@ -9,16 +9,17 @@ import (
 
 // InstalledIntegration tracks the installed state of one integration.
 type InstalledIntegration struct {
-	Version        string `json:"version"`
-	Enabled        bool   `json:"enabled"`
-	Schedule       string `json:"schedule"`
-	Timezone       string `json:"timezone,omitempty"`
-	CloudRunJob    string `json:"cloud_run_job"`
-	SchedulerJob   string `json:"scheduler_job"`
-	SecretsBackend string `json:"secrets_backend"`
-	InstalledAt    string `json:"installed_at"`
-	LastRunAt      string `json:"last_run_at"`
-	LastRunResult  string `json:"last_run_result"`
+	Version          string `json:"version"`
+	Enabled          bool   `json:"enabled"`
+	Schedule         string `json:"schedule"`
+	Timezone         string `json:"timezone,omitempty"`
+	CloudRunJob      string `json:"cloud_run_job"`
+	SchedulerJob     string `json:"scheduler_job"`
+	TerraformManaged bool   `json:"terraform_managed,omitempty"`
+	SecretsBackend   string `json:"secrets_backend"`
+	InstalledAt      string `json:"installed_at"`
+	LastRunAt        string `json:"last_run_at"`
+	LastRunResult    string `json:"last_run_result"`
 }
 
 // State is the full content of ~/.snipemgr/state.json.

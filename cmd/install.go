@@ -16,6 +16,7 @@ import (
 	"github.com/jackvaughanjr/2snipe-manager/internal/secrets"
 	"github.com/jackvaughanjr/2snipe-manager/internal/snipeit"
 	"github.com/jackvaughanjr/2snipe-manager/internal/state"
+	"github.com/jackvaughanjr/2snipe-manager/internal/terraform"
 	"github.com/jackvaughanjr/2snipe-manager/internal/wizard"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -48,6 +49,8 @@ explicit name argument instead.`,
 func init() {
 	rootCmd.AddCommand(installCmd)
 	addInstallFlags(installCmd)
+	installCmd.Flags().Bool("terraform-only", false, "Write Terraform for Cloud Run and Scheduler and store secrets in GCP")
+	installCmd.Flags().String("output", "", "Terraform output path (default ./<integration>.tf)")
 }
 
 // addInstallFlags binds the shared install/config flags to cmd.
@@ -64,7 +67,12 @@ func addInstallFlags(cmd *cobra.Command) {
 		`Secrets storage backend: "gcp" (Secret Manager + Cloud Run) or "local" (settings.yaml only)`)
 }
 
-func runInstall(_ *cobra.Command, args []string) error {
+func runInstall(cmd *cobra.Command, args []string) error {
+	terraformOnly, _ := cmd.Flags().GetBool("terraform-only")
+	if cmd.Flags().Changed("output") && !terraformOnly {
+		return fatal("--output requires --terraform-only")
+	}
+
 	// Load registry sources.
 	var sources []registry.Source
 	if err := viper.UnmarshalKey("registry.sources", &sources); err != nil {
@@ -169,6 +177,11 @@ func runInstall(_ *cobra.Command, args []string) error {
 		timezone = result.Timezone
 	}
 
+	if terraformOnly {
+		fmt.Println("Using GCP Secret Manager for --terraform-only.")
+		backend = "gcp"
+	}
+
 	// Ensure Snipe-IT category if the manifest specifies one.
 	if target.Manifest.Category != "" {
 		catURL, catToken := resolveSnipeCredentials(values)
@@ -219,7 +232,7 @@ func runInstall(_ *cobra.Command, args []string) error {
 		InstalledAt:    time.Now().UTC().Format(time.RFC3339),
 	}
 
-	// GCP backend: write secrets to Secret Manager and create Cloud Run Job.
+	var terraformPath string
 	if backend == "gcp" {
 		project := viper.GetString("gcp.project")
 		region := viper.GetString("gcp.region")
@@ -238,7 +251,6 @@ func runInstall(_ *cobra.Command, args []string) error {
 			return fatalGCP("writing secrets to GCP", err)
 		}
 
-		fmt.Println("Creating Cloud Run Job...")
 		image := scheduler.ImagePath(project, region, name)
 		spec := scheduler.JobSpec{
 			Name:           name,
@@ -251,31 +263,48 @@ func runInstall(_ *cobra.Command, args []string) error {
 			ConfigFields:   target.Manifest.ConfigSchema,
 			SharedConfig:   target.Manifest.SharedConfig,
 		}
-		ctx := context.Background()
-		sched, err := scheduler.NewGCPScheduler(ctx, credFile)
-		if err != nil {
-			return fatalGCP("connecting to GCP", err)
-		}
-		defer sched.Close()
-
-		if err := sched.CreateJob(ctx, spec); err != nil {
-			if errors.Is(err, scheduler.ErrImageNotFound) {
-				// Image not yet in Artifact Registry — the Cloud Run Job resource
-				// was created in GCP (in a failed state). Record it in state so
-				// subsequent commands (run, status, uninstall) can find it. A
-				// re-install after pushing the image will hit AlreadyExists and
-				// proceed to scheduler creation.
-				entry.CloudRunJob = scheduler.CloudRunJobName(project, region, name)
-				fmt.Fprintln(os.Stderr, imageInstructions(name, project, region))
-				fmt.Fprintf(os.Stderr, "Warning: Cloud Run Job created but image is missing — push the image before running.\n")
-				fmt.Fprintf(os.Stderr, "After pushing the image, re-run this install command to attach a scheduler trigger.\n")
-			} else {
-				return fatal("creating GCP resources: %v", err)
+		if terraformOnly {
+			output, _ := cmd.Flags().GetString("output")
+			if output == "" {
+				output = name + ".tf"
 			}
-		} else {
+			terraformPath, err = terraform.WriteFile(output, terraform.NewSpec(spec, target.Manifest.Version))
+			if err != nil {
+				return fatal("writing Terraform: %v", err)
+			}
+			entry.TerraformManaged = true
 			entry.CloudRunJob = scheduler.CloudRunJobName(project, region, name)
 			if schedule != "manual" && schedule != "" {
 				entry.SchedulerJob = scheduler.SchedulerJobName(project, region, name)
+			}
+		} else {
+			fmt.Println("Creating Cloud Run Job...")
+			ctx := context.Background()
+			sched, err := scheduler.NewGCPScheduler(ctx, credFile)
+			if err != nil {
+				return fatalGCP("connecting to GCP", err)
+			}
+			defer sched.Close()
+
+			if err := sched.CreateJob(ctx, spec); err != nil {
+				if errors.Is(err, scheduler.ErrImageNotFound) {
+					// Image not yet in Artifact Registry — the Cloud Run Job resource
+					// was created in GCP (in a failed state). Record it in state so
+					// subsequent commands (run, status, uninstall) can find it. A
+					// re-install after pushing the image will hit AlreadyExists and
+					// proceed to scheduler creation.
+					entry.CloudRunJob = scheduler.CloudRunJobName(project, region, name)
+					fmt.Fprintln(os.Stderr, imageInstructions(name, project, region))
+					fmt.Fprintf(os.Stderr, "Warning: Cloud Run Job created but image is missing — push the image before running.\n")
+					fmt.Fprintf(os.Stderr, "After pushing the image, re-run this install command to attach a scheduler trigger.\n")
+				} else {
+					return fatal("creating GCP resources: %v", err)
+				}
+			} else {
+				entry.CloudRunJob = scheduler.CloudRunJobName(project, region, name)
+				if schedule != "manual" && schedule != "" {
+					entry.SchedulerJob = scheduler.SchedulerJobName(project, region, name)
+				}
 			}
 		}
 	}
@@ -297,7 +326,10 @@ func runInstall(_ *cobra.Command, args []string) error {
 	fmt.Printf("  Backend:  %s\n", backend)
 	fmt.Printf("  Schedule: %s\n", schedule)
 
-	if backend == "gcp" && entry.CloudRunJob != "" {
+	if entry.TerraformManaged {
+		fmt.Printf("  Terraform: %s\n", terraformPath)
+		fmt.Printf("Build and push the image, run terraform apply in the Terraform directory, then run snipemgr run %s.\n", name)
+	} else if backend == "gcp" && entry.CloudRunJob != "" {
 		fmt.Printf("  Job:      %s\n", entry.CloudRunJob)
 		if entry.SchedulerJob != "" {
 			fmt.Printf("  Trigger:  %s\n", entry.SchedulerJob)
@@ -329,10 +361,10 @@ func writeSecretsToGCP(integrationName string, manifest registry.Manifest, value
 			continue // skip unset optional fields
 		}
 
-		logicalName := secretLogicalName(integrationName, f, sharedSet)
+		logicalName := scheduler.ConfigFieldToSecretName(integrationName, f, sharedSet)
 
 		// For shared secrets: check if they already exist and skip if present.
-		if sharedSet[keyPrefix(f.Key)] {
+		if prefix, _, _ := strings.Cut(f.Key, "."); sharedSet[prefix] {
 			exists, err := sm.Exists(ctx, logicalName)
 			if err != nil {
 				return fmt.Errorf("checking secret %q: %w", logicalName, err)
@@ -351,22 +383,6 @@ func writeSecretsToGCP(integrationName string, manifest registry.Manifest, value
 	return nil
 }
 
-// secretLogicalName returns the logical Secret Manager name for a config field,
-// mirroring the convention in internal/scheduler.configFieldToSecretName.
-func secretLogicalName(integrationName string, f registry.ConfigField, sharedPrefixes map[string]bool) string {
-	prefix := keyPrefix(f.Key)
-	if sharedPrefixes[prefix] {
-		switch f.Key {
-		case "snipe_it.url":
-			return "snipe/snipe-url"
-		case "snipe_it.api_key":
-			return "snipe/snipe-token"
-		}
-		return "snipe/" + keyLastSegment(f.Key, prefix)
-	}
-	return integrationName + "/" + keyLastSegment(f.Key, prefix)
-}
-
 // maskSecrets returns a copy of values with secret fields replaced by a
 // placeholder. Used when writing settings.yaml for a GCP-backend install
 // so secret values are not stored in plain text on disk.
@@ -381,23 +397,6 @@ func maskSecrets(schema []registry.ConfigField, values map[string]string) map[st
 		}
 	}
 	return out
-}
-
-// keyPrefix returns the dot-notation prefix (everything before the first dot).
-func keyPrefix(key string) string {
-	if i := strings.Index(key, "."); i >= 0 {
-		return key[:i]
-	}
-	return key
-}
-
-// keyLastSegment returns the last dot-notation segment as kebab-case.
-func keyLastSegment(key, prefix string) string {
-	seg := key
-	if prefix != "" && strings.HasPrefix(key, prefix+".") {
-		seg = key[len(prefix)+1:]
-	}
-	return strings.ReplaceAll(seg, "_", "-")
 }
 
 // viperSnipeDefaults returns a map pre-seeded with any snipe_it.* values already
