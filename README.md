@@ -128,11 +128,13 @@ Global flags on all commands: `--config`, `-v/--verbose`, `-d/--debug`, `--log-f
 --schedule <cron|manual>       Sync schedule, e.g. "0 6 * * *" or "manual" (default: manual)
 --secrets-backend <gcp|local>  Secrets backend: "gcp" creates Cloud Run Job + Scheduler;
                                "local" writes settings.yaml only (default: local)
+--terraform-only               Write Terraform for Cloud Run and Scheduler and use GCP Secret Manager
+--output <path>                Terraform file path (default ./<integration>.tf, requires --terraform-only)
 ```
 
 When called without a name argument in an interactive terminal, `install` fetches the registry and shows a scrollable picker so you can choose an integration without memorising its name. A **"My integration is not listed..."** option at the bottom explains how to add a new owner to `registry.sources`. Pass `--no-interactive` or pipe stdin to require an explicit name instead.
 
-`config` accepts the same flags. Pass `--no-interactive` to skip wizard prompts and use flags only.
+`config` accepts the same flags except `--terraform-only` and `--output`. Pass `--no-interactive` to skip wizard prompts and use flags only.
 
 ### `upgrade` flags
 
@@ -221,6 +223,12 @@ gcp:
   region: "us-central1"
   service_account: "snipemgr-runner@YOUR_PROJECT_ID.iam.gserviceaccount.com"
 ```
+
+### Terraform output mode
+
+Run `snipemgr install github2snipe --terraform-only --output infra/github2snipe.tf` to generate a Cloud Run job and, for a cron schedule, a Cloud Scheduler trigger. The installer still downloads the binary, checks the Snipe-IT category, and writes secrets to GCP Secret Manager even if you select local storage. The file contains only secret references.
+
+Configure the Google provider and `required_providers` in your Terraform module. Build and push the container image, then run `terraform apply` in the module directory and `snipemgr run github2snipe` to start a sync. Uninstall leaves these resources under Terraform management.
 
 ---
 
